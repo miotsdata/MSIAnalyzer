@@ -6,7 +6,7 @@ import os
 import sqlite3
 import uuid
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from functools import partial
 from pathlib import Path
@@ -27,12 +27,14 @@ from msianalyzer.core.parser import MzmlParser, log_command, parse_raster_xml
 from msianalyzer.core.plotting.plotter import Plotter
 from msianalyzer.core.project import Project
 from msianalyzer.core.spectra.average_spectra import (
+    _merge_peaks_ppm,
     detect_ms1_centroids,
     filter_intensities_mad,
     get_average_ms1_spectra,
     load_aggregated_spectra,
     save_aggregated_spectra,
 )
+from msianalyzer.core.spectra.hotspot import detect_hotspot_candidates
 from msianalyzer.core.spectra.mz_tools import align_mz_across_samples
 from msianalyzer.core.utils.create_adata import create_spatial_adata
 from msianalyzer.core.utils.logging_utils import log_call, worker_logging
@@ -73,10 +75,16 @@ class SampleResult:
     Attributes:
         out_db_path: Path to the sample's raw SQLite database.
         peaks_mzs: Filtered MS1 peak m/z values for the sample.
+        hotspot_peaks_mzs: Spatially-validated peaks found only in the
+            per-pixel max spectrum (empty when `config.hotspot.enable` is
+            `False`) — kept separate from `peaks_mzs` so the normal
+            cross-sample alignment path never has to know about them; see
+            `Run.run_core`'s post-alignment `append_hotspot_features` step.
     """
 
     out_db_path: Path
     peaks_mzs: np.ndarray
+    hotspot_peaks_mzs: np.ndarray = field(default_factory=lambda: np.array([]))
 
 
 class Run:
@@ -384,9 +392,16 @@ class Run:
         if not analysis_db.is_command_already_run(
             "get_average_ms1_spectra", analysis_id, analysis_db_path, sample_id
         ):
-            average_ms1_mzs, average_ms1_intensities = get_average_ms1_spectra(
-                db_path=out_db_path, **vars(config.ms1)
-            )
+            if config.hotspot.enable:
+                average_ms1_mzs, average_ms1_intensities, average_ms1_max_intensities = (
+                    get_average_ms1_spectra(
+                        db_path=out_db_path, compute_max=True, **vars(config.ms1)
+                    )
+                )
+            else:
+                average_ms1_mzs, average_ms1_intensities = get_average_ms1_spectra(
+                    db_path=out_db_path, **vars(config.ms1)
+                )
             command_id = analysis_db.log_command(
                 analysis_db_path,
                 command_name="get_average_ms1_spectra",
@@ -402,6 +417,25 @@ class Run:
                 sample_id=sample_id,
                 command_id=command_id,
             )
+            if config.hotspot.enable:
+                # Persisted under its own command name so a resumed run
+                # (where this whole block is skipped as already-run) can
+                # still reload the max spectrum for the hotspot block below.
+                max_command_id = analysis_db.log_command(
+                    analysis_db_path,
+                    command_name="get_max_ms1_spectrum",
+                    arguments={**vars(config.ms1)},
+                    run_id=analysis_id,
+                    sample_id=sample_id,
+                )
+                save_aggregated_spectra(
+                    average_ms1_mzs,
+                    average_ms1_max_intensities,
+                    analysis_db_path=analysis_db_path,
+                    run_id=analysis_id,
+                    sample_id=sample_id,
+                    command_id=max_command_id,
+                )
             logger.info(
                 "%s: averaged MS1 -> %d bins", sample_stem, len(average_ms1_mzs),
                 extra={"source_file": raw_db_path},
@@ -501,6 +535,64 @@ class Run:
         else:
             logger.debug("%s: Already run filter_spectra", sample_stem)
 
+        # --- SPATIAL HOTSPOT RESCUE (analysis DB, opt-in) ---
+        hotspot_peaks_mzs = np.array([])
+        if config.hotspot.enable:
+            if not analysis_db.is_command_already_run(
+                "hotspot_rescue", analysis_id, analysis_db_path, sample_id
+            ):
+                if "average_ms1_max_intensities" not in locals():
+                    average_ms1_mzs, average_ms1_max_intensities = load_aggregated_spectra(
+                        analysis_db_path,
+                        run_id=analysis_id,
+                        command_name="get_max_ms1_spectrum",
+                        sample_id=sample_id,
+                    )
+                if "filtered_peaks_mzs" not in locals():
+                    filtered_peaks_mzs, filtered_peaks_intensities = load_aggregated_spectra(
+                        analysis_db_path,
+                        run_id=analysis_id,
+                        command_name="filter_spectra",
+                        sample_id=sample_id,
+                    )
+
+                hotspot_peaks_mzs, hotspot_peaks_intensities = detect_hotspot_candidates(
+                    average_ms1_mzs,
+                    average_ms1_max_intensities,
+                    filtered_peaks_mzs,
+                    db_path=out_db_path,
+                    config=config.hotspot,
+                )
+
+                command_id = analysis_db.log_command(
+                    analysis_db_path,
+                    command_name="hotspot_rescue",
+                    arguments={**vars(config.hotspot)},
+                    run_id=analysis_id,
+                    sample_id=sample_id,
+                )
+                save_aggregated_spectra(
+                    hotspot_peaks_mzs,
+                    hotspot_peaks_intensities,
+                    analysis_db_path=analysis_db_path,
+                    run_id=analysis_id,
+                    sample_id=sample_id,
+                    command_id=command_id,
+                )
+                logger.info(
+                    "%s: hotspot rescue -> %d spatially-validated peaks",
+                    sample_stem, len(hotspot_peaks_mzs),
+                    extra={"source_file": raw_db_path},
+                )
+            else:
+                logger.debug("%s: Already run hotspot_rescue", sample_stem)
+                hotspot_peaks_mzs, _ = load_aggregated_spectra(
+                    analysis_db_path,
+                    run_id=analysis_id,
+                    command_name="hotspot_rescue",
+                    sample_id=sample_id,
+                )
+
         # --- FIGURE ---
         figure_path = out_dir / f"{sample_stem}_filtered_ms1.html"
         if not figure_path.exists():
@@ -538,7 +630,11 @@ class Run:
                 sample_id=sample_id,
             )
 
-        return SampleResult(out_db_path=out_db_path, peaks_mzs=filtered_peaks_mzs)
+        return SampleResult(
+            out_db_path=out_db_path,
+            peaks_mzs=filtered_peaks_mzs,
+            hotspot_peaks_mzs=hotspot_peaks_mzs,
+        )
 
     def _emit_step(self, step: str, status: str) -> None:
         """Invoke `self.on_step(step, status)` when a callback is set.
@@ -720,6 +816,47 @@ class Run:
             logger.debug("Already run align mz across samples")
             mzs_df = pd.read_csv(aligned_df_path, index_col=0)
         self._emit_step("align_mz", "completed")
+
+        # --- APPEND SPATIAL HOTSPOT FEATURES (analysis DB, opt-in) ---
+        # Additive, like target-list injection below — never touches the
+        # `features` rows `save_features` just wrote. Consolidated across
+        # samples (not run through `align_mz_across_samples`, which only
+        # takes plain m/z arrays with no provenance) so the same localized
+        # ion detected in more than one sample becomes one feature, not one
+        # per sample.
+        if config.hotspot.enable and not analysis_db.is_command_already_run(
+            "append_hotspot_features", analysis_id, adb_path
+        ):
+            all_hotspot_mzs = np.concatenate(
+                [r.hotspot_peaks_mzs for r in results]
+                if results
+                else [np.array([])]
+            )
+            if all_hotspot_mzs.size > 0:
+                # Reuse dummy intensities purely to drive the ppm-merge;
+                # only the consolidated m/z values are actually persisted.
+                consolidated_mzs, _ = _merge_peaks_ppm(
+                    np.sort(all_hotspot_mzs),
+                    np.ones_like(all_hotspot_mzs),
+                    ppm=config.hotspot.merge_ppm,
+                )
+            else:
+                consolidated_mzs = all_hotspot_mzs
+
+            command_id = analysis_db.log_command(
+                adb_path,
+                command_name="append_hotspot_features",
+                arguments={**vars(config.hotspot)},
+                run_id=analysis_id,
+            )
+            analysis_db.append_hotspot_features(
+                adb_path, consolidated_mzs, command_id=command_id
+            )
+            logger.info(
+                "run %s: added %d spatial hotspot feature(s)",
+                analysis_id,
+                len(consolidated_mzs),
+            )
 
         # --- TARGET-LIST COMPOUND MATCHING (analysis DB) ---
         # MS1-only (needs only `features`, from align_mz above) — independent

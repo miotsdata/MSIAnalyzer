@@ -192,11 +192,18 @@ def create_analysis_schema(con: sqlite3.Connection) -> None:
             members_json TEXT    NOT NULL,
             command_id   INTEGER,
             origin       TEXT    NOT NULL DEFAULT 'detected'
-                CHECK (origin IN ('detected', 'injected')),
+                CHECK (origin IN ('detected', 'injected', 'hotspot')),
+            spatial_hotspot INTEGER NOT NULL DEFAULT 0,
             CONSTRAINT fk_feat_command
             FOREIGN KEY (command_id) REFERENCES commands(id)
         )
     """)
+    # Retrofit for an analysis DB created before the hotspot-rescue feature
+    # existed — CHECK constraints on an existing table can't be widened by
+    # ALTER TABLE, so an old DB simply won't accept 'hotspot' rows until its
+    # `features` table is dropped/rebuilt; the column itself still retrofits
+    # fine via _ensure_column, same as every other post-hoc column here.
+    _ensure_column(con, "features", "spatial_hotspot", "INTEGER NOT NULL DEFAULT 0")
     con.execute("CREATE INDEX IF NOT EXISTS idx_features_mz ON features(mz)")
 
     # --- MS2 -> feature association (Stage A of annotation) ---------------
@@ -862,6 +869,47 @@ def append_injected_features(
                 "INSERT INTO features (mz, members_json, command_id, origin) "
                 "VALUES (?, ?, ?, 'injected')",
                 (f.mz, f.members_json, command_id),
+                table="features",
+                logger=logger,
+                source=db_path,
+            )
+            ids.append(int(cur.lastrowid))
+        con.commit()
+    return ids
+
+
+def append_hotspot_features(
+    db_path: Path | str,
+    mzs: list[float] | np.ndarray,
+    command_id: int | None = None,
+) -> list[int]:
+    """Insert new spatially-validated hotspot features
+    (``origin='hotspot'``, ``spatial_hotspot=1``) — additive like
+    :func:`append_injected_features`, never touches existing rows.
+
+    ``members_json`` is an all-``None`` dict, same convention as
+    :class:`target_list.InjectedFeature` — a hotspot feature is accepted
+    per-sample during detection (`core.spectra.hotspot`), but not
+    re-aligned across samples the way normally-detected peaks are, so
+    there's no per-sample peak index to record here.
+
+    Args:
+        db_path: The analysis database.
+        mzs: The accepted hotspot m/z values (already ppm-deduped by the
+            caller).
+        command_id: The ``hotspot_rescue`` command this insert belongs to.
+
+    Returns:
+        The new ``feature_id``\\ s, in input order.
+    """
+    ids: list[int] = []
+    with connect(db_path) as con:
+        for mz in mzs:
+            cur = safe_execute(
+                con,
+                "INSERT INTO features (mz, members_json, command_id, origin, spatial_hotspot) "
+                "VALUES (?, '{}', ?, 'hotspot', 1)",
+                (float(mz), command_id),
                 table="features",
                 logger=logger,
                 source=db_path,

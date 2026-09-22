@@ -55,6 +55,20 @@ Either a median-absolute-deviation threshold (`peak.filter_mad`,
 per-sample spectrum figure (`<sample>_filtered_ms1.html`) and CSV
 (`<sample>_peaks_data.csv`).
 
+## Stage 5.5 — Spatial hotspot rescue (→ analysis DB, opt-in)
+
+Off by default (`hotspot.enable: false`). When enabled, `detect_hotspot_candidates()`
+detects peaks a second time on the per-pixel **max** spectrum (computed
+alongside the mean in Stage 3) instead of the mean — surfacing ions that are
+real but confined to a small tissue region, which mean-averaging dilutes
+toward the noise floor. Each candidate is then validated against its actual
+per-pixel ion image (read straight from the sample's raw DB) via
+connected-component analysis, and only kept if it shows a spatially
+contiguous cluster of signal, not an isolated noisy pixel. Accepted peaks are
+consolidated across samples and appended to `features` after Stage 6, tagged
+`origin='hotspot'` — additive, alongside the normal peaks, never replacing
+them. See [ADR 48](../developer/adr/0048-spatial-hotspot-rescue.md).
+
 ## Stage 6 — Align m/z across samples (→ analysis DB)
 
 `align_mz_across_samples()` clusters the per-sample filtered peaks within

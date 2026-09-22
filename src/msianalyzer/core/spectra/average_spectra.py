@@ -23,13 +23,20 @@ def get_average_ms1_spectra(
     bin_width: float = 0.0001,
     min_mz: float = 70.0,
     max_mz: float = 900.0,
-) -> tuple[np.ndarray, np.ndarray]:
+    compute_max: bool = False,
+) -> tuple[np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
     Streams MS1 spectra corresponding only to valid spatial pixels in chunks,
     accumulating binned intensities and computing the mean spectrum across pixels.
+
+    Args:
+        compute_max: Also accumulate a per-bin max-across-pixels spectrum in
+            the same streaming pass (used by the spatial hotspot rescue
+            step), returned as a third array. Adds no extra DB read.
     """
     num_bins = int(np.ceil((max_mz - min_mz) / bin_width))
     summed_intensities = np.zeros(num_bins, dtype=np.float64)
+    max_intensities = np.zeros(num_bins, dtype=np.float64) if compute_max else None
 
     conn = sqlite3.connect(db_path)
     cursor = conn.cursor()
@@ -75,11 +82,17 @@ def get_average_ms1_spectra(
             bin_indices[mask], weights=flat_int[mask], minlength=num_bins
         )
 
+        if compute_max:
+            np.maximum.at(max_intensities, bin_indices[mask], flat_int[mask])
+
     conn.close()
 
     # Calculate average across total pixels
     mean_intensities = summed_intensities / n_pixels
     bin_centers = min_mz + (np.arange(num_bins) + 0.5) * bin_width
+
+    if compute_max:
+        return bin_centers, mean_intensities, max_intensities
 
     return bin_centers, mean_intensities
 

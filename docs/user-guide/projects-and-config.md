@@ -57,10 +57,10 @@ every tab anyway.
 ## Sections
 
 Sections run in roughly this order during a pipeline execution: `ms1` →
-`centroid` → `peak` → `align` → `group_ms2` → `purity` → `annotate` →
-`consensus` → `report` → `h5ad` → `normalization` → `analysis`. `io` isn't a
-"stage" as such — it's the input/output paths every other stage reads from or
-writes into.
+`centroid` → `peak` → `hotspot` → `align` → `group_ms2` → `purity` →
+`annotate` → `consensus` → `report` → `h5ad` → `normalization` → `analysis`.
+`io` isn't a "stage" as such — it's the input/output paths every other stage
+reads from or writes into.
 
 ### `io` — input/output (required)
 
@@ -133,6 +133,37 @@ sample.
 | `filter_mad_log` | `true` | compute the median/MAD in log10 intensity space rather than raw — recommended for MS data, whose intensities span orders of magnitude. Only used when `filter_mad` is true. |
 | `filter_mad_nmads` | `2.5` | how many MADs above the median sets the cutoff, e.g. `2.5` keeps peaks at or above `median + 2.5 × MAD`. Raise (e.g. `3.5`–`4`) for a noisy dataset; lower (e.g. `1.5`) to keep more borderline peaks. Only used when `filter_mad` is true. |
 | `peak_height_threshold` | `1000.0` | flat, absolute intensity cutoff, used only when `filter_mad` is `false`. The right value here depends entirely on your instrument/acquisition, so check a sample's own intensity scale first. |
+
+### `hotspot` — spatial hotspot rescue (opt-in, off by default)
+
+`centroid`/`peak` work on the pixel-*mean* spectrum from `ms1`, which is
+robust but dilutes ions that are real yet confined to a small tissue
+region — a strong, localized signal gets averaged against many pixels
+with none of it, pulling its mean intensity toward the noise floor. This
+stage runs a second, independent detection pass on the pixel-*max*
+spectrum instead (the strongest intensity seen at each m/z across all
+pixels, which localized signal isn't diluted out of), then keeps only
+candidates whose actual per-pixel ion image is spatially contiguous
+(a real, clustered signal) rather than scattered (a single noisy pixel),
+via connected-component analysis. Accepted peaks are added to the
+feature list — alongside, never instead of, the normal `centroid`/`peak`
+peaks — tagged `origin='hotspot'` so they stay distinguishable everywhere
+downstream. See [ADR 48](../developer/adr/0048-spatial-hotspot-rescue.md).
+
+| key | default | meaning |
+|---|---|---|
+| `enable` | `false` | turn this rescue pass on. Off by default — adds a second detection pass and a per-candidate DB read; validate on your own data before trusting it. |
+| `baseline_factor` | `20` | same as `centroid.baseline_factor`, applied to the max spectrum — lower than `centroid`'s default since the max spectrum is spikier and needs less headroom to let a real candidate through |
+| `prominence_factor` | `0.2` | same as `centroid.prominence_factor`, applied to the max spectrum |
+| `baseline_method` | `"local"` | same as `centroid.baseline_method`, applied to the max spectrum |
+| `baseline_percentile` | `10` | same as `centroid.baseline_percentile`, applied to the max spectrum |
+| `local_window` | `501` | same as `centroid.local_window`, applied to the max spectrum |
+| `smooth_sigma` | `10` | same as `centroid.smooth_sigma`, applied to the max spectrum |
+| `merge_ppm` | `10.0` | ppm tolerance for merging nearby max-spectrum candidates, and for deciding whether a candidate is already covered by an existing mean-based peak (in which case it's dropped, not double-counted) |
+| `filter_mad_log` | `true` | same as `peak.filter_mad_log`, applied to max-spectrum candidates |
+| `filter_mad_nmads` | `1.0` | same as `peak.filter_mad_nmads`, applied to max-spectrum candidates — lower than `peak`'s default since the spatial-coherence check below is a second, independent filter |
+| `ion_image_half_window_da` | `0.01` | half-width, in Da, of the m/z window used to build a candidate's per-pixel ion image for the spatial-coherence check |
+| `min_component_pixels` | `4` | a candidate is accepted only if its ion image's largest spatially-contiguous (4-connected) cluster of nonzero pixels has at least this many pixels — the actual noise-vs-signal discriminator. **Known limitation:** a thin line along the edge of the raster (an acquisition artifact) is also spatially contiguous and can pass this check just as a real feature would — see ADR 48's caveat before trusting a rescued peak at face value; always spot-check accepted hotspots' ion images. |
 
 ### `align` — cross-sample m/z alignment
 

@@ -398,6 +398,113 @@ class PeakConfig:
 
 
 @dataclass
+class HotspotConfig:
+    """Rescue spatially localized ions that mean-spectrum centroiding misses.
+
+    `centroid`/`peak` work on the pixel-*mean* MS1 spectrum, which is
+    robust but dilutes ions that are real yet confined to a small tissue
+    region — averaging a strong, localized signal against many pixels with
+    none of it pulls its mean intensity down toward the noise floor. This
+    stage runs a second, independent detection pass on the pixel-*max*
+    spectrum (the strongest intensity seen at each m/z across all pixels,
+    which localized signal doesn't get diluted out of), then rejects any
+    candidate whose actual per-pixel ion image is spatially scattered
+    (noise) rather than clustered (real, localized signal) via connected-
+    component analysis. Accepted peaks are added to `features` tagged
+    `origin='hotspot'`/`spatial_hotspot=1`, alongside — never instead of —
+    the normal mean-based peaks. Disabled by default.
+
+    Attributes:
+        enable: Turn this rescue pass on. Default `False`. Off by default
+            because it adds a second detection pass and DB reads per
+            candidate; enable per-project once validated.
+        baseline_factor: Same meaning as `centroid.baseline_factor`, but
+            applied to the max spectrum, which is spikier (dominated by
+            single-pixel intensities rather than an average) and so
+            typically needs a lower value to let anything through.
+            Default **20**.
+
+            **Interaction:** None.
+        prominence_factor: Same meaning as `centroid.prominence_factor`,
+            applied to the max spectrum. Default **0.2**.
+
+            **Interaction:** None.
+        baseline_method: Same as `centroid.baseline_method`, applied to
+            the max spectrum. Default `"local"`.
+
+            **Interaction:** `local_window`/`smooth_sigma` only apply
+            when this is `"local"`.
+        baseline_percentile: Same as `centroid.baseline_percentile`,
+            applied to the max spectrum. Default **10**.
+
+            **Interaction:** None.
+        local_window: Same as `centroid.local_window`, applied to the max
+            spectrum. Default **501**.
+
+            **Interaction:** Only used when `baseline_method` is
+            `"local"`.
+        smooth_sigma: Same as `centroid.smooth_sigma`, applied to the max
+            spectrum. Default **10**.
+
+            **Interaction:** Only used when `baseline_method` is
+            `"local"`.
+        merge_ppm: Peaks found on the max spectrum within this many ppm of
+            each other are merged (same as `centroid.merge_ppm`), and this
+            tolerance also decides whether a max-spectrum candidate is
+            "already found" by the mean spectrum's own peak list and
+            should be dropped rather than treated as a rescue candidate.
+            Default **10**.
+
+            **Interaction:** None.
+        filter_mad_log: Same as `peak.filter_mad_log`, applied to the
+            max-spectrum candidates' intensities. Default `True`.
+
+            **Interaction:** None.
+        filter_mad_nmads: Same as `peak.filter_mad_nmads`, applied to the
+            max-spectrum candidates. Default **1.0** — lower than
+            `peak`'s default since the max spectrum's own detection
+            baseline is already conservative, and the spatial-coherence
+            check below provides a second, independent filter.
+
+            **Interaction:** None.
+        ion_image_half_window_da: Half-width, in Da, of the m/z window
+            used to build a candidate's per-pixel ion image for the
+            spatial-coherence check. Default **0.01**.
+
+            **Interaction:** None.
+        min_component_pixels: A candidate is accepted only if its ion
+            image's largest spatially-contiguous (4-connected) cluster of
+            nonzero pixels has at least this many pixels — the actual
+            noise-vs-signal discriminator. Default **4**. Lower: accepts
+            smaller, more localized hotspots, at higher risk of noise.
+            Higher: requires a larger contiguous region, more
+            conservative.
+
+            **Known limitation:** a thin line along the edge of the
+            raster (an acquisition artifact) is also spatially contiguous
+            and can pass this check exactly like a real, localized tissue
+            feature — connected-component size alone can't tell them
+            apart. Always spot-check an accepted hotspot's ion image
+            before trusting it; see ADR 48.
+
+            **Interaction:** None.
+    """
+
+    enable: bool = False
+    baseline_factor: float = 20.0
+    prominence_factor: float = 0.2
+    baseline_method: str = "local"
+    baseline_percentile: int = 10
+    local_window: int = 501
+    smooth_sigma: int = 10
+    merge_ppm: float = 10.0
+    filter_mad_log: bool = True
+    filter_mad_nmads: float = 1.0
+    ion_image_half_window_da: float = 0.01
+    min_component_pixels: int = 4
+
+
+@dataclass
 class AlignMzSamples:
     """Line up each sample's detected peaks into one shared feature list.
 
@@ -1285,6 +1392,7 @@ GROUPS: dict[str, type] = {
     "ms1": MS1Config,
     "centroid": CentroidConfig,
     "peak": PeakConfig,
+    "hotspot": HotspotConfig,
     "align": AlignMzSamples,
     "target_list": TargetListConfig,
     "group_ms2": GroupMs2Config,
@@ -1303,6 +1411,7 @@ GROUP_TITLES: dict[str, str] = {
     "ms1": "average MS1",
     "centroid": "detect centroids",
     "peak": "peak threshold",
+    "hotspot": "spatial hotspot rescue",
     "align": "align all mzs",
     "target_list": "target list matching",
     "group_ms2": "group MS2",
@@ -1331,6 +1440,7 @@ class Config:
         ms1: Averaged MS1 spectrum parameters.
         centroid: Centroid detection parameters.
         peak: Peak filtering parameters.
+        hotspot: Spatial hotspot rescue parameters.
         align: Cross-sample m/z alignment parameters.
         target_list: Target-compound-list matching parameters.
         group_ms2: MS2-to-feature association parameters.
@@ -1343,7 +1453,7 @@ class Config:
         analysis: Per-analysis database parameters.
     """
 
-    version: int = 17
+    version: int = 18
 
     def __init__(
         self,
@@ -1351,6 +1461,7 @@ class Config:
         ms1: MS1Config | None = None,
         centroid: CentroidConfig | None = None,
         peak: PeakConfig | None = None,
+        hotspot: HotspotConfig | None = None,
         align: AlignMzSamples | None = None,
         target_list: TargetListConfig | None = None,
         group_ms2: GroupMs2Config | None = None,
@@ -1366,6 +1477,7 @@ class Config:
         self.ms1: MS1Config = ms1 or MS1Config()
         self.centroid: CentroidConfig = centroid or CentroidConfig()
         self.peak: PeakConfig = peak or PeakConfig()
+        self.hotspot: HotspotConfig = hotspot or HotspotConfig()
         self.align: AlignMzSamples = align or AlignMzSamples()
         self.target_list: TargetListConfig = target_list or TargetListConfig()
         self.group_ms2: GroupMs2Config = group_ms2 or GroupMs2Config()

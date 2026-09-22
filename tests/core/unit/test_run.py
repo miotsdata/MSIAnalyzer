@@ -62,6 +62,22 @@ class MockPeakConfig:
 
 
 @dataclass
+class MockHotspotConfig:
+    enable: bool = False
+    baseline_factor: float = 20.0
+    prominence_factor: float = 0.2
+    baseline_method: str = "local"
+    baseline_percentile: int = 10
+    local_window: int = 501
+    smooth_sigma: int = 10
+    merge_ppm: float = 10.0
+    filter_mad_log: bool = True
+    filter_mad_nmads: float = 1.0
+    ion_image_half_window_da: float = 0.01
+    min_component_pixels: int = 4
+
+
+@dataclass
 class MockAlignConfig:
     sample_names: list | None = None
     align_ppm: float = 10.0
@@ -155,6 +171,7 @@ class DummyConfig:
         self.ms1 = MockMS1Config()
         self.centroid = MockCentroidConfig()
         self.peak = MockPeakConfig()
+        self.hotspot = MockHotspotConfig()
         self.align = MockAlignConfig()
         self.target_list = MockTargetListConfig()
         self.group_ms2 = MockGroupMs2Config()
