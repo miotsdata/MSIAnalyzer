@@ -191,5 +191,4 @@ def read_correlation_row(h5ad_path: str | Path, var_name: str) -> pd.Series | No
 def read_correlation_info(h5ad_path: str | Path) -> dict | None:
     """`uns["featureCorrelation"]` (`method`, `layer`), or `None` when the
     file has none."""
-    with h5py.File(h5ad_path, "r") as f:
-        return h5ad_io.read_uns(f, UNS_KEY)
+    return h5ad_io.read_uns_from_path(h5ad_path, UNS_KEY)

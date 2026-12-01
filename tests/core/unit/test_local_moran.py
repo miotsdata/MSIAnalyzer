@@ -202,8 +202,9 @@ def test_compute_local_moran_layer_writes_per_pixel_per_feature_matrix(tmp_path)
 
     # Column order must match var_names order — the GUI indexes into this
     # layer by var position, not by re-deriving it some other way.
-    np.testing.assert_array_equal(layer[:, 0], local_moran_values(out, 100.0, layer="TIC"))
-    np.testing.assert_array_equal(layer[:, 1], local_moran_values(out, 200.0, layer="TIC"))
+    # float32 on disk (ADR 73)
+    np.testing.assert_allclose(layer[:, 0], local_moran_values(out, 100.0, layer="TIC"), rtol=1e-6)
+    np.testing.assert_allclose(layer[:, 1], local_moran_values(out, 200.0, layer="TIC"), rtol=1e-6)
 
     # The small summary the GUI reads instead of the layer is stored too.
     np.testing.assert_array_equal(

@@ -279,10 +279,7 @@ def _write_feature_layer(
     with h5ad_io.open_for_write(path) as f:
         raw = csr_matrix(ad.io.read_elem(f["X"]), dtype=np.float32)
         normalized, inv_factor = _normalize(raw, reference_values, reference_median)
-        layers = f.require_group("layers")
-        if layer_name in layers:
-            del layers[layer_name]
-        ad.io.write_elem(layers, layer_name, normalized)
+        h5ad_io.write_layer(f, layer_name, normalized)
         h5ad_io.set_obs_column(f, f"norm_scale_{layer_name}", inv_factor)
     return path
 
@@ -315,10 +312,7 @@ def _write_merged_layer(
         stacked = vstack(list(blocks.values()), format="csr")[order]
         if stacked.shape[0] != sample_col.size:
             raise ValueError("merged.h5ad has rows of samples this analysis doesn't list")
-        layers = f.require_group("layers")
-        if layer_name in layers:
-            del layers[layer_name]
-        ad.io.write_elem(layers, layer_name, stacked)
+        h5ad_io.write_layer(f, layer_name, stacked)
         if scale_column:
             scale = np.concatenate(list(scales.values()))[order]
             h5ad_io.set_obs_column(f, f"norm_scale_{layer_name}", scale)

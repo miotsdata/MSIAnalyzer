@@ -241,6 +241,7 @@ def snap_threshold(value: float) -> int:
     return min(max(i, 0), len(SUMMARY_THRESHOLDS) - 1)
 
 
+@h5ad_io.cached_by_file
 def load_local_moran_summary(h5ad_path: str | Path) -> dict | None:
     """One sample's stored summary, or `None` without a local Moran's I
     layer. A file computed before the summary existed gets it built from
@@ -353,7 +354,8 @@ def compute_local_moran_layer(
 
     Writes `adata.layers["localMoranI"]`: the same `(n_pixels,
     n_features)` shape as `.X`/`.layers["TIC"]`, one column per feature,
-    each column `local_moran_values`'s per-pixel result for that feature.
+    each column `local_moran_values`'s per-pixel result for that feature,
+    as float32 with one feature column per chunk (ADR 73).
 
     **Why a full layer, not a pre-thresholded summary (this pass' original
     v1 shape)**: a fixed threshold baked in at pipeline-run time means a
@@ -430,11 +432,15 @@ def compute_local_moran_layer(
                 results.extend(future.result())
 
     results.sort(key=lambda r: r[0])
-    local_moran_layer = np.empty((n_pixels, len(indexed)), dtype=float)
+    local_moran_layer = np.empty((n_pixels, len(indexed)), dtype=np.float32)
     for idx, values in results:
         local_moran_layer[:, idx] = values
 
-    adata.layers["localMoranI"] = local_moran_layer
     adata.uns[SUMMARY_UNS_KEY] = local_moran_summary(local_moran_layer)
+    # Written apart from the rest (ADR 73): float32, one feature column per
+    # chunk, and not a second time when the file already had one.
+    adata.layers.pop("localMoranI", None)
     with h5ad_io.write_lock:
         adata.write_h5ad(h5ad_path)
+        with h5py.File(h5ad_path, "r+") as f:
+            h5ad_io.write_layer(f, "localMoranI", local_moran_layer)

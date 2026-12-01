@@ -1236,6 +1236,8 @@ _FULL_RUN_STAGES_SUCCESS = [
     ("fill_blanks", "skipped"),
     ("spatial_correlation", "skipped"),
     ("feature_correlation", "skipped"),
+    ("store_by_feature", "started"),
+    ("store_by_feature", "completed"),
     ("summary_report", "started"),
     ("summary_report", "completed"),
 ]
@@ -1595,6 +1597,8 @@ def test_run_core_emits_skipped_for_disabled_stages(mocker, tmp_path):
         ("fill_blanks", "skipped"),
         ("spatial_correlation", "skipped"),
     ("feature_correlation", "skipped"),
+        ("store_by_feature", "started"),
+        ("store_by_feature", "completed"),
         ("summary_report", "skipped"),
     ]
 

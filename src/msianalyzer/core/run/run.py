@@ -49,7 +49,7 @@ from msianalyzer.core.spatial.local_moran import compute_local_moran_layer
 from msianalyzer.core.spatial.moran import compute_spatial_autocorr
 from msianalyzer.core.spectra.isotopes import run_detect_isotopes
 from msianalyzer.core.spectra.mz_tools import align_mz_across_samples
-from msianalyzer.core.utils import in_use
+from msianalyzer.core.utils import h5ad_io, in_use
 from msianalyzer.core.utils.create_adata import create_spatial_adata
 from msianalyzer.core.utils.db import set_journal_mode
 from msianalyzer.core.utils.fill_blanks import add_filled_layer
@@ -87,6 +87,7 @@ RUN_STEPS: tuple[str, ...] = (
     "fill_blanks",
     "spatial_correlation",
     "feature_correlation",
+    "store_by_feature",
     "summary_report",
 )
 
@@ -1114,6 +1115,29 @@ class Run:
             logger.debug("Already run feature_correlation")
         self._emit_step("feature_correlation", "completed")
 
+    def _run_store_by_feature_stage(self, head: _SampleProcessingHead) -> None:
+        """Last write to the per-sample `.h5ad`s: store them by feature
+        (`h5ad_io.store_by_feature`, ADR 73), so Visual Inspection reads one
+        column instead of whole layers. After every stage that rewrites the
+        files, and after `merged.h5ad` was built from them, which stays by
+        pixel. Idempotent: a file already stored by feature is skipped.
+        Best effort, like the summary report: a file left by pixel still
+        works everywhere, only slower to view."""
+        self._emit_step("store_by_feature", "started")
+        paths = [head.out_dir / f"{db_path.stem}.h5ad" for db_path in head.out_db_paths]
+        try:
+            rewritten = h5ad_io.store_all_by_feature([p for p in paths if p.exists()])
+        except Exception:
+            logger.exception(
+                "run %s: could not store the sample files by feature (outputs are "
+                "unaffected; retry with `msianalyzer store-by-feature %s`)",
+                head.analysis_id, head.out_dir,
+            )
+            self._emit_step("store_by_feature", "failed")
+            return
+        logger.info("Stored %d sample file(s) by feature", rewritten)
+        self._emit_step("store_by_feature", "completed")
+
     @log_call
     def _run_core_targeted(self) -> None:
         """Run the MS1-only, calibration-curve-oriented pipeline.
@@ -1382,6 +1406,7 @@ class Run:
         self._run_fill_blanks_stage(head)
         self._run_spatial_correlation_stage(head)
         self._run_feature_correlation_stage(head)
+        self._run_store_by_feature_stage(head)
 
         # --- SUMMARY REPORT ---
         report_cfg = getattr(config, "report", None)

@@ -15,9 +15,12 @@ rendering needs:
   columns, which are slow to decode and never rendered), `obsm["spatial"]`, the imported-dataset grid
   axes (`uns[GRID_UNS_KEY]`), and the names/dtypes of the obs columns and
   layers on disk (attributes only, no data);
-- on demand: exactly one layer (or `.X`), converted to CSC so a feature
-  column is a sub-millisecond slice instead of a scan of the whole CSR
-  matrix;
+- on demand: exactly one layer (or `.X`). A file stored by feature
+  (ADR 73: CSC on disk) is not loaded at all: a `_DiskColumn` reader
+  goes in `uns[ON_DISK_COLUMNS_UNS_KEY]`, and `heatmap._layer_column`
+  reads just the one feature column from disk per render. An older,
+  CSR file is loaded whole and converted to CSC, so a feature column is
+  a sub-millisecond slice instead of a scan of the whole CSR matrix;
 - on demand: one obs column at a time.
 
 `.adata` is a real `AnnData` holding just those pieces. So every existing
@@ -43,7 +46,9 @@ from msianalyzer.core.plotting.heatmap import (
     _EXCLUDED_OBS_COLUMNS,
     _LOCAL_MORAN_LAYER,
     GRID_UNS_KEY,
+    ON_DISK_COLUMNS_UNS_KEY,
 )
+from msianalyzer.core.utils.h5ad_io import encoding_type
 from msianalyzer.core.utils.lazy_import import lazy_module
 
 ad = lazy_module("anndata")
@@ -70,6 +75,24 @@ def _as_csc(matrix):
     if issparse(matrix):
         return matrix.tocsc()
     return csc_matrix(np.asarray(matrix))
+
+
+class _DiskColumn:
+    """`reader(col_idx)`: one column of an on-disk CSC matrix, dense,
+    reading only that column's stored values. Opens the file per call, so
+    no handle stays open to block a writer (HDF5 refuses `r+` on a file
+    the same process holds open read-only)."""
+
+    def __init__(self, path: Path, element: str, n_obs: int) -> None:
+        self.path, self.element, self.n_obs = path, element, n_obs
+
+    def __call__(self, col_idx: int) -> np.ndarray:
+        column = np.zeros(self.n_obs, dtype=float)
+        with h5py.File(self.path, "r") as f:
+            matrix = f[self.element]
+            start, stop = matrix["indptr"][col_idx : col_idx + 2]
+            column[matrix["indices"][start:stop]] = matrix["data"][start:stop]
+        return column
 
 
 def _read_var_mz(var: h5py.Group) -> pd.DataFrame:
@@ -123,13 +146,20 @@ class LightSample:
         from msianalyzer.core.plotting.heatmap import split_display_layer
 
         layer, _linear = split_display_layer(layer)
-        if layer in self._layers_on_disk:
-            if layer not in self.adata.layers:
-                with h5py.File(self.path, "r") as f:
-                    self.adata.layers[layer] = _as_csc(ad.io.read_elem(f["layers"][layer]))
-        elif self.adata.X is None:
-            with h5py.File(self.path, "r") as f:
-                self.adata.X = _as_csc(ad.io.read_elem(f["X"]))
+        name, element = (layer, f"layers/{layer}") if layer in self._layers_on_disk else ("X", "X")
+        on_disk = self.adata.uns.setdefault(ON_DISK_COLUMNS_UNS_KEY, {})
+        if name in on_disk or (name in self.adata.layers if name != "X" else self.adata.X is not None):
+            return
+        with h5py.File(self.path, "r") as f:
+            if encoding_type(f[element]) == "csc_matrix":
+                # Stored by feature (ADR 73): read one column per render.
+                on_disk[name] = _DiskColumn(self.path, element, self.adata.n_obs)
+                return
+            matrix = _as_csc(ad.io.read_elem(f[element]))
+        if name == "X":
+            self.adata.X = matrix
+        else:
+            self.adata.layers[name] = matrix
 
     def ensure_obs(self, column: str) -> None:
         if column in self.adata.obs.columns or column not in self._obs_numeric:

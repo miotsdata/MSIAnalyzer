@@ -290,8 +290,7 @@ def _load_dataset_feature_list(analysis_db_path: str, rel_dir: str) -> pd.DataFr
         path = AnalysisBridge._sample_h5ad_path(analysis_db_path, name, rel_dir)
         if not path.exists():
             continue
-        with h5py.File(path, "r") as f:
-            var_mz = ad.io.read_elem(f["var"])["mz"].to_numpy(dtype=float)
+        var_mz = h5ad_io.read_var_mz(path).to_numpy()
         break
     if var_mz is None or var_mz.size == 0:
         return pd.DataFrame(columns=columns)
@@ -358,11 +357,10 @@ def _load_spatial_correlation_table(
         # several-GB files. Even `backed="r"` still decodes all of obs
         # (scan ids, obs names) per sample, and that was part of the
         # pile-up of full reads behind the GUI freezes (ADR 50).
-        with h5py.File(h5ad_path, "r") as f:
-            moran = h5ad_io.read_uns(f, "moranI")
-            if moran is None:
-                continue
-            mz_by_var = ad.io.read_elem(f["var"])["mz"]
+        moran = h5ad_io.read_uns_from_path(h5ad_path, "moranI")
+        if moran is None:
+            continue
+        mz_by_var = h5ad_io.read_var_mz(h5ad_path)
         for var_name, i_score in moran["I"].items():
             mz = float(mz_by_var.loc[var_name])
             rows.append(
@@ -415,8 +413,7 @@ def _load_feature_correlation(
         out["layer"] = out["layer"] or str(info.get("layer", ""))
         if mz is None:
             continue
-        with h5py.File(path, "r") as f:
-            var_mz = ad.io.read_elem(f["var"])["mz"].astype(float)
+        var_mz = h5ad_io.read_var_mz(path)
         diffs = (var_mz - mz).abs()
         if diffs.empty or diffs.min() > abs(mz) * _RENDER_MZ_TOLERANCE_PPM * 1e-6:
             continue
@@ -493,8 +490,7 @@ def _load_local_moran_layer_data(
         summary = load_local_moran_summary(h5ad_path)
         if summary is None:
             continue
-        with h5py.File(h5ad_path, "r") as f:
-            mzs = ad.io.read_elem(f["var"]["mz"])
+        mzs = h5ad_io.read_var_mz(h5ad_path).to_numpy()
         pct = summary_percentages(summary)
         sample_names_with_data.add(name)
         for col_idx, mz in enumerate(np.asarray(mzs, dtype=float)):
@@ -2730,8 +2726,7 @@ class AnalysisBridge(QObject):
         for name in analysis_db.load_samples(analysis_db_path).get("name", []):
             path = imported_dataset.sample_h5ad_path(analysis_db_path, name)
             if path.exists():
-                with h5py.File(path, "r") as f:
-                    layers = list(f["layers"].keys()) if "layers" in f else []
+                layers = h5ad_io.read_layer_names(path)
                 break
         else:
             return []
@@ -2832,8 +2827,7 @@ class AnalysisBridge(QObject):
         for name in analysis_db.load_samples(analysis_db_path).get("name", []):
             path = imported_dataset.sample_h5ad_path(analysis_db_path, name)
             if path.exists():
-                with h5py.File(path, "r") as f:
-                    return sorted(f["layers"].keys()) if "layers" in f else []
+                return list(h5ad_io.read_layer_names(path))
         return []
 
     @Slot(str, result=list)

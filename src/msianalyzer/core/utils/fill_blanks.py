@@ -155,10 +155,7 @@ def _fill_sample(path: str, source_layer: str, radius: int, min_fraction: float,
     neighbors = neighbor_matrix(x_index, y_index, radius)
     with h5ad_io.open_for_write(path) as f:
         filled, n_filled = fill_blanks(_read_layer(f, source_layer), neighbors, min_fraction)
-        layers = f.require_group("layers")
-        if layer_name in layers:
-            del layers[layer_name]
-        ad.io.write_elem(layers, layer_name, filled)
+        h5ad_io.write_layer(f, layer_name, filled)
     return path, n_filled
 
 

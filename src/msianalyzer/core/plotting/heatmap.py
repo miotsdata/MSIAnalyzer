@@ -95,10 +95,23 @@ def split_display_layer(layer: str) -> tuple[str, bool]:
     return layer, False
 
 
+#: `adata.uns` key of `{layer or "X": reader}`, where `reader(col_idx)`
+#: reads one column straight from disk: how `LightSample` serves a file
+#: stored by feature (ADR 73) without loading its layers.
+ON_DISK_COLUMNS_UNS_KEY = "_on_disk_columns"
+
+
 def _layer_column(adata: ad.AnnData, layer: str, col_idx: int) -> np.ndarray:
     stored_layer, linear = split_display_layer(layer)
-    matrix = adata.layers[stored_layer] if stored_layer in adata.layers else adata.X
-    column = matrix[:, col_idx]
+    on_disk = adata.uns.get(ON_DISK_COLUMNS_UNS_KEY, {})
+    if stored_layer in adata.layers:
+        column = adata.layers[stored_layer][:, col_idx]
+    elif stored_layer in on_disk:
+        column = on_disk[stored_layer](col_idx)
+    elif adata.X is None and "X" in on_disk:
+        column = on_disk["X"](col_idx)
+    else:
+        column = adata.X[:, col_idx]
     if hasattr(column, "toarray"):
         column = column.toarray()
     values = np.asarray(column).reshape(-1).astype(float)
